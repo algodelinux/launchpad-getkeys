@@ -17,7 +17,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
       - name: Check shell syntax
         run: bash -n usr/sbin/launchpad-getkeys tests/launchpad-getkeys-test.sh
       - name: Run regression tests
