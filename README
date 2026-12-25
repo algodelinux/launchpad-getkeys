@@ -1,5 +1,7 @@
 # launchpad-getkeys
 
+[![Tests](https://github.com/algodelinux/launchpad-getkeys/actions/workflows/tests.yml/badge.svg)](https://github.com/algodelinux/launchpad-getkeys/actions/workflows/tests.yml)
+
 `launchpad-getkeys` is a Debian/Ubuntu utility that detects missing OpenPGP keys during `apt-get update`, downloads them and configures APT to use them.
 
 This is a rewritten version of [Saurabh Kumar's launchpad-getkeys](https://github.com/sa1/launchpad-getkeys), maintained by Esteban M. Navas Martín.
@@ -10,7 +12,7 @@ Keys are stored as binary keyrings in `/usr/share/keyrings` and referenced with 
 
 - Debian or Ubuntu
 - Root privileges
-- Bash, APT, GnuPG (`gpg` and `gpgv`), `wget`, `curl`, `file`, and standard POSIX utilities
+- Bash, APT/dpkg, GnuPG (`gpg` and `gpgv`), `wget`, `curl`, `file`, GNU coreutils, and standard system utilities
 - `lsb_release` for the Tailscale known-source download
 - `ping` only when `SERVER` and `PORT` are set in the configuration file
 
@@ -77,7 +79,7 @@ The optional configuration file is `/etc/default/launchpad-getkeys`.
 - A migrated original is deleted only when the destination contains every source fingerprint, the destination is referenced and the original is no longer referenced.
 - Unreadable keyrings are kept for manual review.
 - Purging protects referenced keyrings and keyrings verified as necessary for repositories without `Signed-By`, including duplicates.
-- Keyrings owned by installed packages and keyrings created during the current run are protected from unreferenced-keyring cleanup.
+- Keyrings owned by installed packages and newly downloaded repository keyrings from the current run are protected from unreferenced-keyring cleanup.
 
 **Warning:** this program runs as root and can modify APT source files and delete keyrings. Back up `/etc/apt` and review the selected options before using `-r`, `-c`, `-m` or `-P`.
 
