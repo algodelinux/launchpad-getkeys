@@ -88,6 +88,8 @@ bash -n usr/sbin/launchpad-getkeys tests/launchpad-getkeys-test.sh
 tests/launchpad-getkeys-test.sh
 ```
 
+The GitHub Actions workflow in `.github/workflows/tests.yml` runs these checks for pull requests, pushes to `master` and manual workflow dispatches.
+
 The test suite uses temporary directories and disposable GPG keys. It does not require root, access the network or modify the host APT configuration.
 
 ## License
