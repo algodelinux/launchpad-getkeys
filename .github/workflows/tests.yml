@@ -1,0 +1,24 @@
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches:
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Shell syntax and regression tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+      - name: Check shell syntax
+        run: bash -n usr/sbin/launchpad-getkeys tests/launchpad-getkeys-test.sh
+      - name: Run regression tests
+        run: tests/launchpad-getkeys-test.sh

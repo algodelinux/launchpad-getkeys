@@ -32,7 +32,7 @@ WHITE='\033[1;37m'
 CYAN='\033[36m'
 NC='\033[0m' # No Color
 
-UPDATE_LOG="/tmp/updateresults"
+UPDATE_LOG=""
 # deb822: las claves ya no deben ir a /etc/apt/trusted.gpg.d, sino a
 # /usr/share/keyrings, referenciadas mediante Signed-By en los .sources
 KEYRING_DIR="/usr/share/keyrings"
@@ -67,11 +67,13 @@ function HELP () {
 }
 
 function remove_expired_keys () {
+    local expiredkeys
+    expiredkeys=$(mktemp)
     echo -e "${CYAN}Checking for expired keys...${NC}"
     if [ -f "$OLDKEYFILE" ]; then
-        LC_ALL=C gpg --no-default-keyring --keyring="$OLDKEYFILE" --list-keys | grep -E 'pub.*expired' -A 1 > /tmp/expiredkeys
-        if [ -s /tmp/expiredkeys ]; then
-            for keyid in $(grep -E '[[:xdigit:]]{40}' /tmp/expiredkeys); do
+        LC_ALL=C gpg --no-default-keyring --keyring="$OLDKEYFILE" --list-keys | grep -E 'pub.*expired' -A 1 > "$expiredkeys"
+        if [ -s "$expiredkeys" ]; then
+            for keyid in $(grep -E '[[:xdigit:]]{40}' "$expiredkeys"); do
                 echo -e "${GREEN}Removing key $keyid from $OLDKEYFILE${NC}"
                 gpg --no-default-keyring --keyring="$OLDKEYFILE" --batch --yes --delete-keys "$keyid"
             done
@@ -83,9 +85,9 @@ function remove_expired_keys () {
             for keyfile in $(find "$KEYPATH" -type f -not -name "*~"); do
                 mimetype=$(file --mime "$keyfile")
                 if [[ "$mimetype" == *"charset=binary"* ]]; then
-                    LC_ALL=C gpg --no-default-keyring --keyring="$keyfile" --list-keys | grep -E 'pub.*expired' -A 1 > /tmp/expiredkeys
-                    if [ -s /tmp/expiredkeys ]; then
-                        for keyid in $(grep -E '[[:xdigit:]]{40}' /tmp/expiredkeys); do
+                    LC_ALL=C gpg --no-default-keyring --keyring="$keyfile" --list-keys | grep -E 'pub.*expired' -A 1 > "$expiredkeys"
+                    if [ -s "$expiredkeys" ]; then
+                        for keyid in $(grep -E '[[:xdigit:]]{40}' "$expiredkeys"); do
                             echo -e "${GREEN}Removing key $keyid from $keyfile${NC}"
                             gpg --no-default-keyring --keyring="$keyfile" --batch --yes --delete-keys "$keyid"
                         done
@@ -98,26 +100,25 @@ function remove_expired_keys () {
             done
         fi
     done
-    rm -f /tmp/expiredkeys
+    rm -f "$expiredkeys"
 }
 
 check_official_repos() {
-    local pattern="$1"
-    local files=(/etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources)
+    local pattern="$1" f
+    local files=("$SOURCES_LIST_MAIN" "$SOURCES_LIST_D"/*.list "$SOURCES_LIST_D"/*.sources)
+    local existing=()
 
-    # Filtrar solo archivos existentes
-    files=( $(for f in "${files[@]}"; do [ -f "$f" ] && echo "$f"; done) )
-    [ ${#files[@]} -eq 0 ] && return 1
-
-    # Buscar repositorios oficiales en todos los archivos
     for f in "${files[@]}"; do
+        [ -f "$f" ] && existing+=("$f")
+    done
+    [ ${#existing[@]} -eq 0 ] && return 1
+
+    for f in "${existing[@]}"; do
         if [[ "$f" == *.sources ]]; then
-            # Para .sources buscamos las URIs y el Signed-By
-            grep -E '^\s*URIs:\s*|^\s*Signed-By:\s*' "$f" 2>/dev/null \
+            grep -E '^[[:space:]]*URIs:|[[:space:]]*Signed-By:' "$f" 2>/dev/null \
                 | grep -Eqi "$pattern" && return 0
         else
-            # Para .list buscamos líneas que empiezan por 'deb '
-            grep -E '^\s*deb\s+' "$f" 2>/dev/null | grep -Eqi "$pattern" && return 0
+            grep -E '^[[:space:]]*deb[[:space:]]+' "$f" 2>/dev/null | grep -Eqi "$pattern" && return 0
         fi
     done
 
@@ -125,34 +126,39 @@ check_official_repos() {
 }
 
 install_keyring_if_missing() {
-    local distro="$1"
+    local distro="$1" pattern package
     case "$distro" in
         debian)
-            if ! check_official_repos "(deb\.debian\.org|security\.debian\.org|ftp\.debian\.org|file:///etc/apt/mirrors|debian-archive-keyring\.gpg)"; then
-                echo "No se detectan repositorios oficiales de Debian."
-                if ! dpkg -s debian-archive-keyring >/dev/null 2>&1; then
-                    echo "Instalando debian-archive-keyring..."
-                    apt install -y --no-install-recommends debian-archive-keyring
-                else
-                    echo "debian-archive-keyring ya está instalado. Se omite instalación."
-                fi
-            fi
+            pattern="(deb\.debian\.org|security\.debian\.org|ftp\.debian\.org|file:///etc/apt/mirrors|debian-archive-keyring\.gpg)"
+            package="debian-archive-keyring"
             ;;
         ubuntu)
-            if ! check_official_repos "(archive.ubuntu.com|security.ubuntu.com|file:///etc/apt/mirrors|ubuntu-keyring\.gpg)"; then
-                echo "No se detectan repositorios oficiales de Ubuntu."
-                if ! dpkg -s ubuntu-keyring >/dev/null 2>&1; then
-                    echo "Instalando ubuntu-keyring..."
-                    apt install -y --no-install-recommends ubuntu-keyring
-                else
-                    echo "ubuntu-keyring ya está instalado. Se omite instalación."
-                fi
-            fi
+            pattern="(archive.ubuntu.com|security.ubuntu.com|file:///etc/apt/mirrors|ubuntu-keyring\.gpg)"
+            package="ubuntu-keyring"
             ;;
         *)
             echo "Distribución no reconocida. No se realiza ninguna instalación."
+            return 0
             ;;
     esac
+
+    if ! check_official_repos "$pattern"; then
+        echo "No se detectan repositorios oficiales. Se omite la instalación de $package."
+        return 0
+    fi
+    if dpkg -s "$package" >/dev/null 2>&1; then
+        echo "$package ya está instalado. Se omite instalación."
+    else
+        echo "Instalando $package..."
+        apt install -y --no-install-recommends "$package"
+    fi
+}
+
+replace_file() {
+    local tmp="$1" target="$2"
+    chmod --reference="$target" "$tmp"
+    chown --reference="$target" "$tmp" 2>/dev/null || true
+    mv "$tmp" "$target"
 }
 
 # Normaliza una URI: quita esquema y barras finales, para comparar repos
@@ -200,9 +206,6 @@ add_signed_by() {
                     # Como antes: anadir Signed-By al final de la stanza
                     buf[++n] = "Signed-By: " keyring
                 } else if (sbcount == 1) {
-                    # FIX 3 (2026-12-24): si el Signed-By: existente tiene rutas
-                    # inexistentes, sustituirlas por el keyring descargado
-                    # conservando las validas. Si todas existen, no se toca nada.
                     newlist = ""; changed = 0; kpresent = 0
                     npaths = split(sbvalue, p, /[,\t ]+/)
                     for (i = 1; i <= npaths; i++) {
@@ -215,8 +218,11 @@ add_signed_by() {
                             changed = 1
                         }
                     }
+                    if (!kpresent) {
+                        newlist = (newlist == "" ? keyring : newlist ", " keyring)
+                        changed = 1
+                    }
                     if (changed) {
-                        if (!kpresent) newlist = (newlist == "" ? keyring : newlist ", " keyring)
                         for (i = 1; i <= n; i++) {
                             if (buf[i] ~ /^[ \t]*[Ss][Ii][Gg][Nn][Ee][Dd]-[Bb][Yy]:/) {
                                 buf[i] = "Signed-By: " newlist
@@ -251,7 +257,7 @@ add_signed_by() {
     ' "$f" > "$tmp"
 
     if ! diff -q "$f" "$tmp" >/dev/null 2>&1; then
-        mv "$tmp" "$f"
+        replace_file "$tmp" "$f"
         echo -e "${GREEN}✔ Signed-By añadido/actualizado en $f${NC}"
     else
         rm -f "$tmp"
@@ -278,8 +284,6 @@ convert_list_entries() {
         {
             line = $0
             if (line !~ /^[ \t]*deb(-src)?[ \t]/) { print line > listout; next }
-            # Guardar copia comentada de la línea original
-            print "# launchpad-getkeys (deb822): " line > listout
 
             n = split(line, tok, /[ \t]+/)
             i = 2
@@ -296,6 +300,7 @@ convert_list_entries() {
             comps = ""
             for (j = i+2; j <= n; j++) comps = (comps == "" ? tok[j] : comps " " tok[j])
             if (!ismatch(uri)) { print line > listout; next }
+            print "# launchpad-getkeys (deb822): " line > listout
 
             types = (tok[1] == "deb-src") ? "deb-src" : "deb"
             arch = ""; trusted = ""
@@ -319,7 +324,7 @@ convert_list_entries() {
     local rc=$?
 
     if [ $rc -eq 0 ]; then
-        mv "$tmp_list" "$listfile"
+        replace_file "$tmp_list" "$listfile"
         cat "$tmp_out" >> "$outfile"
         if [ -s "$outfile" ]; then
             echo -e "${GREEN}✔ Entradas de $listfile convertidas a deb822 en $outfile${NC}"
@@ -353,7 +358,7 @@ reference_key_in_sources() {
 clean_trusted_gpg_d() {
     local dir="$TRUSTED_GPG_D"
     local sources_main="$SOURCES_LIST_MAIN"
-    local f fpr keyfile sb sbfile mimetype allsafe dst keyring_map
+    local f fpr fprs found keyfile sb sbfile mimetype allsafe dst keyring_map
     [ -d "$dir" ] || return 0
     echo -e "${CYAN}Cleaning $dir...${NC}"
 
@@ -363,9 +368,9 @@ clean_trusted_gpg_d() {
         [ -f "$f" ] || continue
         dst="$KEYRING_DIR/$(basename "$f")"
         [ -f "$dst" ] || continue
-        if grep -rl -F "$f" "$sources_main" "$SOURCES_LIST_D"/*.sources 2>/dev/null | grep -q .; then
+        if grep -rl -F "$f" "$sources_main" "$SOURCES_LIST_D"/*.sources "$SOURCES_LIST_D"/*.list 2>/dev/null | grep -q .; then
             sed -i -e "s#Signed-By:[[:space:]]*$f#Signed-By: $dst#" -e "s#signed-by=$f#signed-by=$dst#" \
-                "$sources_main" "$SOURCES_LIST_D"/*.sources 2>/dev/null
+                "$sources_main" "$SOURCES_LIST_D"/*.sources "$SOURCES_LIST_D"/*.list 2>/dev/null
             echo -e "${GREEN}✔ Signed-By references to $f repointed to $dst${NC}"
         fi
     done
@@ -413,6 +418,11 @@ clean_trusted_gpg_d() {
         fi
         # Comprobar que TODAS las claves del keyring están en /usr/share/keyrings
         # y referenciadas desde algún .sources
+        fprs=$(LC_ALL=C gpg --no-default-keyring --keyring="$f" --with-colons --list-keys 2>/dev/null | awk -F: '/^fpr/{print $10}')
+        if [ -z "$fprs" ]; then
+            echo -e "${CYAN}Keeping $f (no se pudieron leer sus huellas; revisión manual)${NC}"
+            continue
+        fi
         allsafe="yes"
         while read -r fpr; do
             [ -z "$fpr" ] && continue
@@ -427,7 +437,7 @@ clean_trusted_gpg_d() {
                 allsafe="no"
                 break
             fi
-        done < <(LC_ALL=C gpg --no-default-keyring --keyring="$f" --with-colons --list-keys 2>/dev/null | awk -F: '/^fpr/{print $10}')
+        done <<< "$fprs"
 
         if [[ "$allsafe" == "yes" ]]; then
             echo -e "${GREEN}All keys in $f are already present and referenced in $KEYRING_DIR. Removing $f${NC}"
@@ -562,6 +572,18 @@ keyring_fprs() {
     fi
 }
 
+keyring_contains_all() {
+    local src="$1" dst="$2" fpr src_fprs dst_fprs
+    src_fprs=$(keyring_fprs "$src")
+    dst_fprs=$(keyring_fprs "$dst")
+    [ -n "$src_fprs" ] && [ -n "$dst_fprs" ] || return 1
+    while IFS= read -r fpr; do
+        [ -n "$fpr" ] || continue
+        grep -qxF "$fpr" <<< "$dst_fprs" || return 1
+    done <<< "$src_fprs"
+    return 0
+}
+
 # Migra UN keyring a $KEYRING_DIR/<nombre>.gpg (dearmor si es .asc) y fusiona
 # solo las huellas que falten si el destino ya existe. NO borra el original.
 # stdout: ruta $dst limpia; mensajes informativos por stderr.
@@ -589,11 +611,12 @@ migrate_one_keyring() {
     if [ -e "$dst" ] && ! file --mime "$dst" 2>/dev/null | grep -q 'charset=binary'; then
         # Destino existente en ASCII: dearmorizarlo antes de fusionar
         tmp_dst=$(mktemp)
-        if gpg --yes --dearmor -o "$tmp_dst" "$dst" >/dev/null 2>&1; then
-            mv "$tmp_dst" "$dst"
-        else
-            rm -f "$tmp_dst"
+        if ! gpg --yes --dearmor -o "$tmp_dst" "$dst" >/dev/null 2>&1; then
+            echo -e "${RED}✖ El destino $dst no es un keyring válido; se conserva el original${NC}" >&2
+            rm -f "$tmp_src" "$tmp_dst"
+            return 1
         fi
+        mv "$tmp_dst" "$dst"
     fi
 
     if [ ! -e "$dst" ]; then
@@ -605,9 +628,18 @@ migrate_one_keyring() {
         # Tras cada exportacion se recalculan: gpg --export de una primaria incluye
         # tambien sus subclaves, y hay que evitar exportarlas dos veces.
         dst_fprs=$(keyring_fprs "$dst")
+        if [ -z "$dst_fprs" ]; then
+            echo -e "${RED}✖ El destino $dst no contiene claves válidas; se conserva el original${NC}" >&2
+            rm -f "$tmp_src"
+            return 1
+        fi
         for fpr in $(keyring_fprs "$tmp_src"); do
             if ! grep -qxF "$fpr" <<< "$dst_fprs"; then
-                gpg --no-default-keyring --keyring="$tmp_src" --export "$fpr" 2>/dev/null >> "$dst"
+                if ! gpg --no-default-keyring --keyring="$tmp_src" --export "$fpr" 2>/dev/null >> "$dst"; then
+                    echo -e "${RED}✖ No se pudo exportar $fpr; se conserva el original${NC}" >&2
+                    rm -f "$tmp_src"
+                    return 1
+                fi
                 dst_fprs=$(keyring_fprs "$dst")
                 echo -e "${GREEN}✔ Clave $fpr añadida a $dst (ya existía)${NC}" >&2
             fi
@@ -615,6 +647,10 @@ migrate_one_keyring() {
         rm -f "$tmp_src"
         chmod 644 "$dst"
         echo -e "${GREEN}✔ $src fusionado en $dst existente${NC}" >&2
+    fi
+    if ! keyring_contains_all "$src" "$dst"; then
+        echo -e "${RED}✖ La verificación de $dst falló; se conserva el original${NC}" >&2
+        return 1
     fi
     printf '%s\n' "$dst"
 }
@@ -640,12 +676,12 @@ repoint_references() {
 remove_migrated_source() {
     local src="$1" dst="$2"
     [ -f "$src" ] || return 0
-    if [ -f "$dst" ] && gpg --no-default-keyring --keyring="$dst" --list-keys >/dev/null 2>&1 && \
-       ! is_referenced "$src"; then
+    if [ -f "$dst" ] && keyring_contains_all "$src" "$dst" && \
+       is_referenced "$dst" && ! is_referenced "$src"; then
         rm -f "$src"
-        echo -e "${GREEN}✔ Original $src eliminado (migrado y sin referencias)${NC}" >&2
+        echo -e "${GREEN}✔ Original $src eliminado (migration verified and referenced)${NC}" >&2
     else
-        echo -e "${CYAN}Keeping $src (destino no válido o aún referenciado; revisión manual)${NC}" >&2
+        echo -e "${CYAN}Keeping $src (destination incomplete, unreferenced or source still referenced; manual review)${NC}" >&2
     fi
 }
 
@@ -766,6 +802,10 @@ purge_trusted_gpg_d() {
             echo -e "${CYAN}Keeping $f (referenciada por Signed-By/signed-by; nunca se borra automaticamente)${NC}"
             continue
         fi
+        if grep -Fxq "$f" "$protected_file"; then
+            echo -e "${CYAN}Keeping $f (la usa un repositorio sin Signed-By)${NC}"
+            continue
+        fi
         fprs=$(keyring_fprs "$f")
         if [ -z "$fprs" ]; then
             echo -e "${CYAN}Keeping $f (no se pudieron leer sus huellas; revisión manual)${NC}"
@@ -778,10 +818,6 @@ purge_trusted_gpg_d() {
         if [ "$allref" = "1" ]; then
             rm -f "$f"
             echo -e "${GREEN}✔ Eliminada $f (duplicada: ya verifica desde un keyring referenciado)${NC}"
-            continue
-        fi
-        if grep -Fxq "$f" "$protected_file"; then
-            echo -e "${CYAN}Keeping $f (la usa un repositorio sin Signed-By)${NC}"
             continue
         fi
         if [ "$unverifiable" = "1" ] && [ "${PURGE_FORCE:-no}" != "yes" ]; then
@@ -823,9 +859,10 @@ proactive_convert() {
     while read -r uri suite; do
         [ -n "$uri" ] && [ -n "$suite" ] || continue
         if kf=$(find_keyring_for_repo "$uri" "$suite"); then
-            dst=$(migrate_keyring "$kf")
-            if [[ "$dst" == /* && -f "$dst" ]]; then
+            if dst=$(migrate_keyring "$kf") && [[ "$dst" == /* && -f "$dst" ]]; then
                 printf '%s|%s|%s\n' "$uri" "$dst" "$kf" >> "$mappings"
+            else
+                echo -e "${RED}✖ No se pudo migrar $kf; se conserva el original${NC}"
             fi
         fi
     done < <(list_unprotected_repos)
@@ -858,78 +895,110 @@ remove_empty_list_files() {
     local f
     for f in "$SOURCES_LIST_D"/*.list; do
         [ -f "$f" ] || continue
-        if ! grep -Eq '^[[:space:]]*deb(-src)?[[:space:]]' "$f"; then
+        if ! grep -Eq '^[[:space:]]*deb(-src)?[[:space:]]' "$f" && \
+           grep -q '^# launchpad-getkeys (deb822):' "$f"; then
             echo -e "${CYAN}Removing $f (all entries converted to deb822)${NC}"
             rm -f "$f"
         fi
     done
 }
 
-function download_key_from_known_sources() {
-    local keyid="$1"
-    local target="$2"
+append_key_to_keyring() {
+    local src="$1" keyid="$2" target="$3" exported rc
+    exported=$(mktemp)
+    if ! gpg --no-default-keyring --keyring="$src" --export "$keyid" > "$exported" 2>/dev/null || [ ! -s "$exported" ]; then
+        rm -f "$exported"
+        return 1
+    fi
+    if cat "$exported" >> "$target"; then
+        rc=0
+    else
+        rc=1
+    fi
+    rm -f "$exported"
+    return "$rc"
+}
 
-    # For testing purposes only
-    # echo -e "${CYAN}Trying to download key ${keyid} from known sources...${NC}"
+function download_key_from_known_sources() {
+    local keyid="$1" target="$2" tmp ascii rc distro codename
+    tmp=$(mktemp)
+    ascii=$(mktemp)
 
     case "$keyid" in
         # Microsoft (packages.microsoft.com: VS Code, Teams, etc.)
         EB3E94ADBE1229CF)
-            wget -qO- https://packages.microsoft.com/keys/microsoft.asc | gpg --yes --dearmor | tee "$target" > /dev/null 2>&1
+            wget -q -O "$ascii" https://packages.microsoft.com/keys/microsoft.asc && \
+                gpg --yes --output "$tmp" --dearmor "$ascii" >/dev/null 2>&1
             ;;
 
         # Oracle VirtualBox
         A2F683C52980AECF)
-            wget -qO- https://www.virtualbox.org/download/oracle_vbox_2016.asc | gpg --yes --output "$target" --dearmor > /dev/null 2>&1
+            wget -q -O "$ascii" https://www.virtualbox.org/download/oracle_vbox_2016.asc && \
+                gpg --yes --output "$tmp" --dearmor "$ascii" >/dev/null 2>&1
             ;;
 
         # Steven Pusser (Firefox / Thunderbird)
         0FAD31CA8719FCE4)
-            wget -qO- "https://build.opensuse.org/projects/home:stevenpusser/signing_keys/download?kind=gpg" | gpg --yes --output "$target" --dearmor > /dev/null 2>&1
+            wget -q -O "$ascii" "https://build.opensuse.org/projects/home:stevenpusser/signing_keys/download?kind=gpg" && \
+                gpg --yes --output "$tmp" --dearmor "$ascii" >/dev/null 2>&1
             ;;
 
         # Waydroid
         0E406D181DCEE19C)
-            wget -q --https-only --secure-protocol=TLSv1_2 -O "$target" https://repo.waydro.id/waydroid.gpg
+            wget -q --https-only --secure-protocol=TLSv1_2 -O "$tmp" https://repo.waydro.id/waydroid.gpg
             ;;
 
         # Ookla (Speedtest)
         8E61C2AB9A6D1557)
-            wget -qO- https://packagecloud.io/ookla/speedtest-cli/gpgkey | gpg --yes --output "$target" --dearmor > /dev/null 2>&1
+            wget -q -O "$ascii" https://packagecloud.io/ookla/speedtest-cli/gpgkey && \
+                gpg --yes --output "$tmp" --dearmor "$ascii" >/dev/null 2>&1
             ;;
 
         # NodeSource
         1655A0AB68576280)
-            wget -qO- https://deb.nodesource.com/gpgkey/nodesource.gpg.key | gpg --yes --dearmor | tee "$target" > /dev/null 2>&1
+            wget -q -O "$ascii" https://deb.nodesource.com/gpgkey/nodesource.gpg.key && \
+                gpg --yes --output "$tmp" --dearmor "$ascii" >/dev/null 2>&1
             ;;
 
         # HashiCorp
         AA16FCBCA621E701)
-            wget -qO- https://apt.releases.hashicorp.com/gpg | gpg --yes --dearmor | tee "$target" > /dev/null 2>&1
+            wget -q -O "$ascii" https://apt.releases.hashicorp.com/gpg && \
+                gpg --yes --output "$tmp" --dearmor "$ascii" >/dev/null 2>&1
             ;;
 
         # Docker
         7EA0A9C3F273FCD8)
-            wget -qO- https://download.docker.com/linux/ubuntu/gpg | gpg --yes --dearmor | tee "$target" > /dev/null 2>&1
+            wget -q -O "$ascii" https://download.docker.com/linux/ubuntu/gpg && \
+                gpg --yes --output "$tmp" --dearmor "$ascii" >/dev/null 2>&1
             ;;
 
         # Netdata
         54832F89F09FED90)
-            curl -fsSL https://packagecloud.io/netdata/netdata/gpgkey | gpg --yes --dearmor > "$target"
+            curl -fsSL -o "$ascii" https://packagecloud.io/netdata/netdata/gpgkey && \
+                gpg --yes --output "$tmp" --dearmor "$ascii" >/dev/null 2>&1
             ;;
 
         # Tailscale
         458CA832957F5868)
-            local distro codename
             distro=$(grep '^ID=' /etc/os-release | cut -d= -f2 | tr -d '"')
-            codename=$(lsb_release -cs)
-            wget -qO- "https://pkgs.tailscale.com/stable/${distro}/${codename}.noarmor.gpg" | tee "$target" > /dev/null 2>&1
+            codename=$(lsb_release -cs 2>/dev/null) && \
+                wget -q -O "$tmp" "https://pkgs.tailscale.com/stable/${distro}/${codename}.noarmor.gpg"
             ;;
 
         # Unknown
-        *)  return 1
+        *)
+            rm -f "$tmp" "$ascii"
+            return 1
             ;;
     esac
+    rc=$?
+    rm -f "$ascii"
+    if [ "$rc" -eq 0 ]; then
+        append_key_to_keyring "$tmp" "$keyid" "$target"
+        rc=$?
+    fi
+    rm -f "$tmp"
+    return "$rc"
 }
 
 # Initial checks
@@ -945,7 +1014,7 @@ PURGE_ONLY="no"
 
 [ -s /etc/default/launchpad-getkeys ] && . /etc/default/launchpad-getkeys
 
-while getopts "k:p:rchmPf\?" opt; do
+while getopts "k:p:rchmP" opt; do
     case "$opt" in
         k ) KEYSERVER="$OPTARG" ;;
         p ) PROXY="$OPTARG" ;;
@@ -953,44 +1022,44 @@ while getopts "k:p:rchmPf\?" opt; do
         c ) PROACTIVE_CONVERT="yes" ;;
         m ) MIGRATE_TRUSTED="yes" ;;
         P ) PURGE_ONLY="yes" ;;
-        f ) FORCE_UPDATE=1 ;;
-        h | \? ) HELP ;;
+        h ) HELP ;;
+        \? ) exit 1 ;;
     esac
 done
 shift $((OPTIND -1))
 
 if [[ $SERVER ]] && [[ $PORT ]]; then
-   ping -c 1 $SERVER >/dev/null 2>&1
+   ping -c 1 "$SERVER" >/dev/null 2>&1
 
    if [ $? -eq 0 ]; then
-       PROXY=http://$SERVER:$PORT
+       PROXY="http://$SERVER:$PORT"
    fi
 fi
 
 if [[ $KEYSERVER ]]; then
-	KEYSERVERANDPORT=$(echo $KEYSERVER | grep ":")
+	KEYSERVERANDPORT=$(echo "$KEYSERVER" | grep ":")
 	if [[ ! $KEYSERVERANDPORT ]]; then
 	   echo -e "${RED}Error: please enter a keyserver and a port, like so: sudo launchpad-getkeys -k SERVER:PORT${NC}"
-	   exit 0
+	   exit 1
 	fi
 fi
 
 if [[ $PROXY ]]; then
-	PROXYSERVERANDPORT=$(echo $PROXY | grep ":")
+	PROXYSERVERANDPORT=$(echo "$PROXY" | grep ":")
 	if [[ ! $PROXYSERVERANDPORT ]]; then
 	   echo -e "${RED}Error: please enter a proxyserver and a port, like so: sudo launchpad-getkeys -p http://PROXYSERVER:PORT${NC}"
-	   exit 0
+	   exit 1
 	fi
 fi
 
 PROXY_OPTS=()
-if [[ ! -z ${PROXY:-} ]]; then
-   PROXY_OPTS=( --keyserver-options http-proxy=$PROXY )
+if [[ -n ${PROXY:-} ]]; then
+   PROXY_OPTS=( --keyserver-options "http-proxy=$PROXY" )
 fi
 
 KEYSRV_OPTS=( --keyserver hkp://keyserver.ubuntu.com:80 )
 if [[ $KEYSERVER ]]; then
-    KEYSRV_OPTS=( --keyserver hkp://$KEYSERVER )
+    KEYSRV_OPTS=( --keyserver "hkp://$KEYSERVER" )
 fi
 
 if [[ "$REMOVE_EXPIRED_KEYS" == "yes" ]]; then
@@ -1018,6 +1087,7 @@ RUN_KEYRINGS_FILE=$(mktemp)
 # Purga de trusted.gpg.d (opción -P): limpieza puntual y sale sin hacer update
 if [[ "$PURGE_ONLY" == "yes" ]]; then
     purge_trusted_gpg_d
+    rm -f "$RUN_KEYRINGS_FILE"
     exit 0
 fi
 
@@ -1032,6 +1102,7 @@ if [[ "$PROACTIVE_CONVERT" == "yes" && "$MIGRATE_TRUSTED" != "yes" ]]; then
     proactive_convert
 fi
 
+UPDATE_LOG=$(mktemp)
 echo -e "${GREEN}\nRunning apt-get update to detect missing GPG keys...${NC}"
 LC_ALL=C apt-get update 2> "$UPDATE_LOG"
 
@@ -1072,10 +1143,11 @@ while read -r repo keys; do
                --recv-keys "$key" >/dev/null 2>&1; then
 
             # Append (concatenate) the key to the repo keyring
-            gpg --ignore-time-conflict --no-options --no-default-keyring --no-auto-check-trustdb \
-                --trust-model always --keyring "$TMP_KEYRING" --export "$key" | \
-                gpg --yes --dearmor >> "$current_repo"
-            echo -e "${GREEN}✔ Key ${key} added to ${current_repo}${NC}"
+            if append_key_to_keyring "$TMP_KEYRING" "$key" "$current_repo"; then
+                echo -e "${GREEN}✔ Key ${key} added to ${current_repo}${NC}"
+            else
+                echo -e "${RED}✖ Failed to export key ${key}${NC}"
+            fi
         else
             echo -e "${RED}✖ Failed to fetch key ${key}${NC}"
         fi
@@ -1105,5 +1177,5 @@ clean_trusted_gpg_d
 remove_unreferenced_keyrings
 
 rm -f "$RUN_KEYRINGS_FILE"
+rm -f "$UPDATE_LOG"
 echo -e "${GREEN}\nDone. Run 'sudo apt-get update' again to verify that no key errors remain.${NC}"
-#rm -f "$UPDATE_LOG"
