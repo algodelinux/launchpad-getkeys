@@ -19,6 +19,6 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v5
       - name: Check shell syntax
-        run: bash -n usr/sbin/launchpad-getkeys tests/launchpad-getkeys-test.sh
+        run: bash -n usr/sbin/launchpad-getkeys tests/launchpad-getkeys-regression.sh
       - name: Run regression tests
-        run: tests/launchpad-getkeys-test.sh
+        run: tests/launchpad-getkeys-regression.sh

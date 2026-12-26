@@ -71,23 +71,18 @@ The optional configuration file is `/etc/default/launchpad-getkeys`.
 
 ## Safety behavior
 
-- Downloaded keys are appended to the repository keyring; an existing keyring is not overwritten by a known-source download.
-- A downloaded key must be exportable under the requested key ID before it is accepted.
-- Existing valid `Signed-By` paths are preserved, and a newly downloaded keyring is added even when the old paths still exist.
-- Only matching one-line entries are commented and converted. Other repository entries remain unchanged, and rewritten files retain their permissions.
-- A `.list` file is removed after conversion only when it has no active entries and contains the `launchpad-getkeys` conversion marker.
-- A migrated original is deleted only when the destination contains every source fingerprint, the destination is referenced and the original is no longer referenced.
-- Unreadable keyrings are kept for manual review.
-- Purging protects referenced keyrings and keyrings verified as necessary for repositories without `Signed-By`, including duplicates.
-- Keyrings owned by installed packages and newly downloaded repository keyrings from the current run are protected from unreferenced-keyring cleanup.
+- Purging preserves protected duplicates and keys that cannot be verified before any deletion.
+- `Signed-By` fingerprints and valid paths are preserved while missing path references are removed.
+- Migration uses a temporary destination, checks export errors and verifies every fingerprint before replacing a keyring.
+- A migrated original is removed only after the destination contains all its fingerprints and references point to the destination.
 
 **Warning:** this program runs as root and can modify APT source files and delete keyrings. Back up `/etc/apt` and review the selected options before using `-r`, `-c`, `-m` or `-P`.
 
 ## Tests
 
 ```bash
-bash -n usr/sbin/launchpad-getkeys tests/launchpad-getkeys-test.sh
-tests/launchpad-getkeys-test.sh
+bash -n usr/sbin/launchpad-getkeys tests/launchpad-getkeys-regression.sh
+tests/launchpad-getkeys-regression.sh
 ```
 
 The GitHub Actions workflow in `.github/workflows/tests.yml` runs these checks for pull requests, pushes to `master` and manual workflow dispatches.
